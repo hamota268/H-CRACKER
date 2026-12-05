@@ -1,0 +1,30 @@
+# Generated wordlists, archives, indexes, and runtime data
+data/
+wordlists/
+passwords.txt
+*.idx
+*.idx.tmp
+*.building.tmp
+*.part
+*.run
+*.7z
+*.zip
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+build/
+dist/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

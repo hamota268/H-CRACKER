@@ -10,12 +10,15 @@ from pathlib import Path
 PROJECT_NAME = "H CRACKER"
 MIN_PYTHON = (3, 10)
 STDLIB_MODULES = (
+    "argparse",
     "hashlib",
+    "json",
     "mmap",
     "shutil",
     "struct",
     "urllib.request",
     "zipfile",
+    "zlib",
 )
 REQUIREMENTS = Path(__file__).resolve().parent / "requirements.txt"
 
@@ -103,6 +106,7 @@ def ensure_environment(verbose: bool | None = None) -> bool:
         try:
             result = subprocess.run(
                 [sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
             )
