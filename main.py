@@ -25,13 +25,41 @@ from password_list import choose_wordlist
 from wordlist_manager import ALL_ALGORITHMS, PRESET_WORDLISTS, WordlistManager
 
 BANNER = r"""
- _   _     ____ ____      _    ____ _  _______ ____
-| | | |   / ___|  _ \    / \  / ___| |/ / ____|  _ \
-| |_| |  | |   | |_) |  / _ \| |   | ' /|  _| | |_) |
-|  _  |  | |___|  _ <  / ___ \ |___| . \| |___|  _ <
-|_| |_|   \____|_| \_\/_/   \_\____|_|\_\_____|_| \_\
-                     H CRACKER by HAMOTA
+ ██╗  ██╗    ██████╗██████╗  █████╗  ██████╗██╗  ██╗███████╗██████╗ 
+ ██║  ██║   ██╔════╝██╔══██╗██╔══██╗██╔════╝██║ ██╔╝██╔════╝██╔══██╗
+ ███████║   ██║     ██████╔╝███████║██║     █████╔╝ █████╗  ██████╔╝
+ ██╔══██║   ██║     ██╔══██╗██╔══██║██║     ██╔═██╗ ██╔══╝  ██╔══██╗
+ ██║  ██║   ╚██████╗██║  ██║██║  ██║╚██████╗██║  ██╗███████╗██║  ██║
+ ╚═╝  ╚═╝    ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝
 """.strip("\n")
+
+BANNER_TAGLINE = "▓▒░ H CRACKER by HAMOTA ░▒▓"
+
+# ANSI colors (auto-disabled when output isn't a TTY)
+_ANSI_GREEN = "\033[0;32m"
+_ANSI_CYAN = "\033[1;36m"
+_ANSI_RESET = "\033[0m"
+
+
+def _render_banner() -> None:
+    """Print the centered, colored H CRACKER banner."""
+    import shutil
+
+    use_color = sys.stdout.isatty()
+    green = _ANSI_GREEN if use_color else ""
+    cyan = _ANSI_CYAN if use_color else ""
+    reset = _ANSI_RESET if use_color else ""
+
+    term_width = shutil.get_terminal_size((80, 20)).columns
+    art_lines = BANNER.splitlines()
+    art_width = max((len(line) for line in art_lines), default=0)
+    art_pad = max((term_width - art_width) // 2, 0)
+
+    print()
+    for line in art_lines:
+        print(" " * art_pad + green + line + reset)
+    tag_pad = max((term_width - len(BANNER_TAGLINE)) // 2, 0)
+    print(" " * tag_pad + cyan + BANNER_TAGLINE + reset)
 
 
 def _validate_hash_input(raw_hash: str, forced_algorithm: str | None = None) -> tuple[str, bytes]:
@@ -80,7 +108,7 @@ def _parse_algorithms(raw_algos: list[str] | None, *, default: tuple[str, ...]) 
 
 
 def _interactive_lookup() -> None:
-    print(BANNER)
+    _render_banner()
     print()
     if not ensure_environment():
         raise SystemExit(1)
