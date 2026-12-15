@@ -21,8 +21,9 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from hcracker_paths import format_bytes
+from version import __version__
 
-USER_AGENT = "H-CRACKER/2.0 (Offline Password Auditing Tool)"
+USER_AGENT = f"H-CRACKER/{__version__} (Offline Password Auditing Tool)"
 SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
 DEFAULT_CHUNK_SIZE = 1024 * 1024  # 1 MiB

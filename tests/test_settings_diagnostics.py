@@ -10,10 +10,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import diagnostics as diagnostics_mod  # noqa: E402
 import settings as settings_mod  # noqa: E402
 from benchmark import format_result_line, run_benchmark  # noqa: E402
 from diagnostics import (  # noqa: E402
@@ -21,6 +23,7 @@ from diagnostics import (  # noqa: E402
     collect_diagnostics,
     format_optional_bytes,
 )
+from downloader import ArchiveError, USER_AGENT  # noqa: E402
 from hash_index import inspect_index  # noqa: E402
 from system_info import (  # noqa: E402
     available_memory_bytes,
@@ -42,6 +45,7 @@ from settings import (  # noqa: E402
     settings_path,
     write_bootstrap_data_dir,
 )
+from version import VERSION, __version__  # noqa: E402
 from wordlist_manager import WordlistManager  # noqa: E402
 
 
@@ -301,6 +305,11 @@ class DiagnosticsAndSystemTests(unittest.TestCase):
         data = report["data"]
         self.assertEqual(data["data_dir"], str(self.manager.data_dir))
         self.assertEqual(data["data_dir_source"], "command-line --data-dir")
+        self.assertTrue(data["data_dir_writable"])
+        self.assertEqual(
+            data["disk_min_recommended_free_bytes"],
+            diagnostics_mod.MIN_RECOMMENDED_FREE_BYTES,
+        )
         self.assertEqual(data["registered_wordlists"], 1)
         self.assertEqual(data["enabled_wordlists"], 1)
         self.assertEqual(data["ready_indexes"], 1)
@@ -311,6 +320,11 @@ class DiagnosticsAndSystemTests(unittest.TestCase):
         self.assertGreater(data["total_wordlist_size"], 0)
         self.assertEqual(report["settings"]["warnings"], ["sample warning"])
         self.assertEqual(report["settings"]["default_algorithm"], "sha256")
+        self.assertTrue(any("sample warning" in item for item in report["issues"]))
+        self.assertTrue(
+            any("corrupted or invalid index" in item for item in report["issues"])
+        )
+        self.assertTrue(any("diag[sha256]" in item for item in report["issues"]))
         backends = {row["algorithm"]: row for row in report["hash_backends"]}
         self.assertEqual(len(backends), 9)
         self.assertTrue(backends["ntlm"]["available"])
@@ -330,6 +344,57 @@ class DiagnosticsAndSystemTests(unittest.TestCase):
             report2 = collect_diagnostics(self.manager, None)
         self.assertEqual(report2["data"]["missing_wordlist_files"], ["diag"])
         self.assertEqual(report2["data"]["data_dir_source"], "default data directory")
+        self.assertTrue(
+            any("Missing wordlist files: diag" in item for item in report2["issues"])
+        )
+
+    def test_diagnostics_reports_storage_environment_and_configuration_issues(
+        self,
+    ) -> None:
+        with mock.patch.object(diagnostics_mod.os, "access", return_value=False):
+            report = collect_diagnostics(self.manager, None)
+        self.assertFalse(report["data"]["data_dir_writable"])
+        self.assertTrue(
+            any("Data directory is not writable" in item for item in report["issues"])
+        )
+
+        low_disk = SimpleNamespace(total=1000, used=999, free=1024)
+        with mock.patch.object(
+            diagnostics_mod.shutil, "disk_usage", return_value=low_disk
+        ):
+            report = collect_diagnostics(self.manager, None)
+        self.assertTrue(
+            any("Low free disk space" in item for item in report["issues"])
+        )
+
+        with mock.patch.object(
+            diagnostics_mod,
+            "detect_7z_backend",
+            side_effect=ArchiveError("no backend"),
+        ):
+            report = collect_diagnostics(self.manager, None)
+        self.assertFalse(report["dependencies"]["sevenzip_backend"]["available"])
+        self.assertTrue(
+            any("No .7z extraction backend" in item for item in report["issues"])
+        )
+
+        with mock.patch.object(diagnostics_mod.sys, "version_info", (3, 9)):
+            report = collect_diagnostics(self.manager, None)
+        self.assertFalse(report["application"]["python_minimum_ok"])
+        self.assertTrue(
+            any("Python 3.10 or newer is required" in item for item in report["issues"])
+        )
+
+        empty_manager = WordlistManager(self.tmp / "empty_data")
+        report = collect_diagnostics(empty_manager, None)
+        self.assertTrue(
+            any("No wordlists are registered yet" in item for item in report["issues"])
+        )
+
+    def test_release_version_metadata_is_consistent(self) -> None:
+        self.assertEqual(VERSION, __version__)
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        self.assertTrue(USER_AGENT.startswith(f"H-CRACKER/{__version__} "))
 
     def test_diagnostics_helpers(self) -> None:
         self.assertEqual(format_optional_bytes(2048), "2.00 KB")

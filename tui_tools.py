@@ -343,6 +343,7 @@ def _render_diagnostics(state: TUIState, report: dict) -> None:
         [
             ("Data directory", data["data_dir"]),
             ("Exists", "yes" if data["data_dir_exists"] else "no (created on first use)"),
+            ("Writable", "yes" if data["data_dir_writable"] else "NO"),
             ("Selected by", data["data_dir_source"]),
             ("Environment override", f"${data['env_var']}"),
             ("Registry", data["registry_path"]),
@@ -436,6 +437,15 @@ def _render_diagnostics(state: TUIState, report: dict) -> None:
     )
     for warning in settings_info["warnings"]:
         console.warn(warning)
+
+    console.write()
+    console.info("Detected issues")
+    issues = report.get("issues", [])
+    if issues:
+        for issue in issues:
+            console.warn(issue)
+    else:
+        console.write("  No issues detected.")
 
     console.write()
     console.info("Notes")

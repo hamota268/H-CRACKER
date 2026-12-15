@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import platform
 import shutil
 import sys
@@ -32,6 +33,31 @@ from system_info import (
 )
 from version import __version__
 from wordlist_manager import ALL_ALGORITHMS, WordlistManager
+
+MIN_PYTHON = (3, 10)
+MIN_RECOMMENDED_FREE_BYTES = 256 * 1024 * 1024
+
+
+def _existing_directory(path: Path) -> Path | None:
+    """Return the first existing directory at or above ``path``."""
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.is_dir():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _storage_writable(path: Path) -> bool:
+    """Check whether the storage location is writable without creating files."""
+    directory = _existing_directory(path)
+    if directory is None:
+        return False
+    try:
+        return bool(os.access(directory, os.W_OK))
+    except OSError:
+        return False
 
 
 def _hash_backend_status() -> list[dict[str, Any]]:
@@ -160,13 +186,74 @@ def collect_diagnostics(
     except OSError:
         pass
 
+    dependencies = _dependency_status()
+    hash_backends = _hash_backend_status()
+    data_dir_writable = _storage_writable(data_dir)
+
+    issues: list[str] = []
+    if sys.version_info < MIN_PYTHON:
+        needed = ".".join(str(part) for part in MIN_PYTHON)
+        issues.append(
+            f"Python {needed} or newer is required; running Python "
+            f"{platform.python_version()}."
+        )
+    if not data_dir_writable:
+        issues.append(f"Data directory is not writable: {data_dir}")
+    if disk["free"] is not None and disk["free"] < MIN_RECOMMENDED_FREE_BYTES:
+        issues.append(
+            f"Low free disk space: {format_bytes(disk['free'])} available "
+            f"(recommended at least {format_bytes(MIN_RECOMMENDED_FREE_BYTES)})."
+        )
+    if missing_wordlist_files:
+        issues.append("Missing wordlist files: " + ", ".join(missing_wordlist_files))
+    if stale_indexes:
+        issues.append(f"{stale_indexes} stale index(es) need rebuilding.")
+    corrupted_indexes = [
+        item for item in invalid_indexes if item.get("status") != "stale"
+    ]
+    if corrupted_indexes:
+        preview = ", ".join(
+            f"{item['wordlist']}[{item['algorithm']}]"
+            for item in corrupted_indexes[:5]
+        )
+        suffix = (
+            f" (+{len(corrupted_indexes) - 5} more)"
+            if len(corrupted_indexes) > 5
+            else ""
+        )
+        issues.append(
+            f"{len(corrupted_indexes)} corrupted or invalid index(es): "
+            f"{preview}{suffix}"
+        )
+    if settings:
+        for warning in settings.warnings:
+            issues.append(f"Settings: {warning}")
+    if not records:
+        issues.append(
+            "No wordlists are registered yet; add one with add-wordlist, "
+            "install-weakpass, or the Wordlist Manager."
+        )
+    if not dependencies["sevenzip_backend"]["available"]:
+        issues.append(
+            "No .7z extraction backend is available; .7z archives such as Weakpass "
+            "Breach cannot be extracted without 7z/bsdtar or py7zr."
+        )
+    unavailable_algorithms = [
+        row["algorithm"] for row in hash_backends if not row["available"]
+    ]
+    if unavailable_algorithms:
+        issues.append(
+            "Hash backends unavailable in this Python build: "
+            + ", ".join(unavailable_algorithms)
+        )
+
     return {
         "application": {
             "name": "H-CRACKER",
             "version": __version__,
             "python": python_summary(),
             "python_executable": sys.executable,
-            "python_minimum_ok": sys.version_info >= (3, 10),
+            "python_minimum_ok": sys.version_info >= MIN_PYTHON,
         },
         "system": {
             "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
@@ -181,6 +268,7 @@ def collect_diagnostics(
         "data": {
             "data_dir": str(data_dir),
             "data_dir_exists": data_dir.is_dir(),
+            "data_dir_writable": data_dir_writable,
             "data_dir_source": data_dir_source(cli_data_dir),
             "env_var": ENV_DATA_DIR,
             "registry_path": str(manager.registry_path),
@@ -196,8 +284,9 @@ def collect_diagnostics(
             "total_index_size": index_size_total,
             "total_wordlist_size": wordlist_bytes,
             "disk": disk,
+            "disk_min_recommended_free_bytes": MIN_RECOMMENDED_FREE_BYTES,
         },
-        "dependencies": _dependency_status(),
+        "dependencies": dependencies,
         "algorithms": [
             {
                 "name": algorithm.name,
@@ -209,7 +298,7 @@ def collect_diagnostics(
             }
             for algorithm in ALGORITHMS
         ],
-        "hash_backends": _hash_backend_status(),
+        "hash_backends": hash_backends,
         "settings": {
             "path": str(settings.source) if settings and settings.source else None,
             "warnings": list(settings.warnings) if settings else [],
@@ -218,6 +307,7 @@ def collect_diagnostics(
             "workers": settings.workers if settings else None,
             "memory_limit_mb": settings.memory_limit_mb if settings else None,
         },
+        "issues": issues,
         "limitations": [
             "All values are local measurements or OS-reported values; unknown values are shown as 'unknown'.",
             "No system information is collected for or sent to any remote service.",
