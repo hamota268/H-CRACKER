@@ -4,36 +4,35 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
-import tempfile
 import time
 from pathlib import Path
 
+from benchmark import format_result_line, run_benchmark
+from hash_algorithms import (
+    ALGORITHM_CHOICES,
+    ALL_ALGORITHMS,
+    resolve_algorithm,
+)
+from hash_identify import identify_hash, resolve_algorithm_for_hash
 from hash_index import (
     DEFAULT_MEMORY_LIMIT_MB,
-    DIGEST_SIZES,
-    HASH_ALGORITHMS,
-    build_index_with_stats,
     ensure_index,
     find_password,
 )
 from hcracker_paths import format_bytes
 from install import ensure_environment
 from password_list import choose_wordlist
-from wordlist_manager import ALL_ALGORITHMS, PRESET_WORDLISTS, WordlistManager
+from settings import resolve_data_dir
+from version import __version__
+from wordlist_manager import (
+    DEFAULT_INDEX_ALGORITHMS,
+    PRESET_WORDLISTS,
+    WordlistManager,
+)
 
-BANNER = r"""
- ██╗  ██╗    ██████╗██████╗  █████╗  ██████╗██╗  ██╗███████╗██████╗ 
- ██║  ██║   ██╔════╝██╔══██╗██╔══██╗██╔════╝██║ ██╔╝██╔════╝██╔══██╗
- ███████║   ██║     ██████╔╝███████║██║     █████╔╝ █████╗  ██████╔╝
- ██╔══██║   ██║     ██╔══██╗██╔══██║██║     ██╔═██╗ ██╔══╝  ██╔══██╗
- ██║  ██║   ╚██████╗██║  ██║██║  ██║╚██████╗██║  ██╗███████╗██║  ██║
- ╚═╝  ╚═╝    ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝
-""".strip("\n")
-
-BANNER_TAGLINE = "▓▒░ H CRACKER by HAMOTA ░▒▓"
+from branding import BANNER, BANNER_TAGLINE
 
 # ANSI colors (auto-disabled when output isn't a TTY)
 _ANSI_GREEN = "\033[0;32m"
@@ -63,25 +62,16 @@ def _render_banner() -> None:
 
 
 def _validate_hash_input(raw_hash: str, forced_algorithm: str | None = None) -> tuple[str, bytes]:
-    cleaned = raw_hash.strip().lower()
-    if any(ch not in "0123456789abcdef" for ch in cleaned):
-        raise ValueError("Hash must contain only hexadecimal characters (0-9, a-f).")
-    if forced_algorithm:
-        algo = forced_algorithm.lower()
-        if algo not in DIGEST_SIZES:
-            raise ValueError(f"Unsupported algorithm: {forced_algorithm}")
-        expected_hex_len = DIGEST_SIZES[algo] * 2
-        if len(cleaned) != expected_hex_len:
-            raise ValueError(
-                f"{algo.upper()} hash must be {expected_hex_len} hex characters, got {len(cleaned)}."
-            )
-    else:
-        if len(cleaned) not in HASH_ALGORITHMS:
-            raise ValueError(
-                "Enter a hexadecimal MD5 (32), SHA1 (40), or SHA256 (64) hash."
-            )
-        algo = HASH_ALGORITHMS[len(cleaned)]
-    return algo, bytes.fromhex(cleaned)
+    """Validate a hash and choose an algorithm.
+
+    Without an explicit algorithm the conventional candidate is used for
+    compatibility (32 hex -> MD5, 64 -> SHA-256, 128 -> SHA-512).  Ambiguous
+    lengths are still reported by the identification workflow; use ``-a`` when
+    the digest may be NTLM, SHA3-256, or SHA3-512.
+    """
+    identification = identify_hash(raw_hash)
+    algorithm = resolve_algorithm_for_hash(identification, forced_algorithm)
+    return algorithm, bytes.fromhex(identification.normalized)
 
 
 def _parse_algorithms(raw_algos: list[str] | None, *, default: tuple[str, ...]) -> list[str]:
@@ -90,31 +80,28 @@ def _parse_algorithms(raw_algos: list[str] | None, *, default: tuple[str, ...]) 
     result: list[str] = []
     for item in raw_algos:
         for part in item.split(","):
-            algo = part.strip().lower()
-            if not algo:
+            name = part.strip()
+            if not name:
                 continue
-            if algo == "all":
-                for a in ALL_ALGORITHMS:
-                    if a not in result:
-                        result.append(a)
+            if name.lower() == "all":
+                for algorithm in ALL_ALGORITHMS:
+                    if algorithm not in result:
+                        result.append(algorithm)
                 continue
-            if algo not in DIGEST_SIZES:
-                raise ValueError(
-                    f"Unsupported algorithm {part!r}. Supported: {', '.join(ALL_ALGORITHMS)} or 'all'."
-                )
-            if algo not in result:
-                result.append(algo)
+            algorithm = resolve_algorithm(name).name
+            if algorithm not in result:
+                result.append(algorithm)
     return result or list(default)
 
 
-def _interactive_lookup() -> None:
+def _interactive_lookup(data_dir: Path | str | None = None) -> None:
     _render_banner()
     print()
     if not ensure_environment():
         raise SystemExit(1)
     print()
 
-    manager = WordlistManager()
+    manager = WordlistManager(data_dir=resolve_data_dir(data_dir))
     manager.sync_legacy_wordlists()
     registered = manager.list_wordlists()
     enabled = [w for w in registered if w.enabled and Path(w.path).is_file()]
@@ -153,7 +140,7 @@ def _interactive_lookup() -> None:
     else:
         fallback_wordlist = choose_wordlist()
 
-    user_hash = input("Enter an MD5, SHA1, or SHA256 hash: ").strip().lower()
+    user_hash = input("Enter a supported hash (hex): ").strip().lower()
     try:
         algorithm, digest = _validate_hash_input(user_hash)
     except ValueError as exc:
@@ -292,7 +279,9 @@ def _cmd_list_wordlists(args: argparse.Namespace, manager: WordlistManager) -> i
 
 
 def _cmd_add_wordlist(args: argparse.Namespace, manager: WordlistManager) -> int:
-    algos = _parse_algorithms(args.algorithms, default=ALL_ALGORITHMS if args.index else ())
+    algos = _parse_algorithms(
+        args.algorithms, default=DEFAULT_INDEX_ALGORITHMS if args.index else ()
+    )
 
     if args.preset:
         record = manager.install_preset(
@@ -396,7 +385,7 @@ def _resolve_target_names(args: argparse.Namespace, manager: WordlistManager) ->
 def _cmd_build_or_rebuild(
     args: argparse.Namespace, manager: WordlistManager, *, force: bool
 ) -> int:
-    algos = _parse_algorithms(args.algorithms, default=ALL_ALGORITHMS)
+    algos = _parse_algorithms(args.algorithms, default=DEFAULT_INDEX_ALGORITHMS)
     names = _resolve_target_names(args, manager)
     if not names:
         print("No wordlists registered.")
@@ -546,137 +535,90 @@ def _cmd_toggle_wordlist(args: argparse.Namespace, manager: WordlistManager, ena
     return 0
 
 
-def _legacy_in_memory_build(wordlist: Path, index_path: Path, algorithm: str) -> int:
-    """Baseline original v1 in-memory packing & sort implementation for benchmarking."""
-    import struct
-
-    record = struct.Struct(f">{DIGEST_SIZES[algorithm]}sQI")
-    packed = []
-    with wordlist.open("rb") as source:
-        while True:
-            line_offset = source.tell()
-            line = source.readline()
-            if not line:
-                break
-            password = line.strip()
-            if not password:
-                continue
-            digest = hashlib.new(algorithm, password).digest()
-            password_offset = line_offset + line.find(password)
-            packed.append(record.pack(digest, password_offset, len(password)))
-    packed.sort()
-    with index_path.open("wb") as out:
-        out.writelines(packed)
-    return len(packed)
-
-
 def _cmd_benchmark(args: argparse.Namespace) -> int:
     algos = _parse_algorithms(args.algorithms, default=("sha256",))
-    with tempfile.TemporaryDirectory(prefix="hcracker_bench_") as tmp_str:
-        tmp = Path(tmp_str)
-        if args.wordlist:
-            wordlist_path = Path(args.wordlist).expanduser().resolve()
-            if not wordlist_path.is_file():
-                print(f"Wordlist not found: {wordlist_path}", file=sys.stderr)
-                return 2
-            sample_digests: list[tuple[str, bytes, bytes]] = []
-            with wordlist_path.open("rb") as fh:
-                for idx, line in enumerate(fh):
-                    pw = line.rstrip(b"\r\n")
-                    if pw and idx % 997 == 0 and len(sample_digests) < args.lookups:
-                        sample_digests.append((algos[0], pw, hashlib.new(algos[0], pw).digest()))
-        else:
-            wordlist_path = tmp / "synthetic.txt"
-            sample_digests = []
-            with wordlist_path.open("wb") as fh:
-                step = max(1, args.count // max(1, args.lookups))
-                for i in range(args.count):
-                    pw = f"P@ssword_{i:08d}_bench".encode("ascii")
-                    fh.write(pw + b"\n")
-                    if i % step == 0 and len(sample_digests) < args.lookups:
-                        sample_digests.append((algos[0], pw, hashlib.new(algos[0], pw).digest()))
+    try:
+        results = run_benchmark(
+            algorithms=algos,
+            count=args.count,
+            wordlist=args.wordlist,
+            memory_limit_mb=args.memory_limit,
+            workers=args.workers,
+            lookups=args.lookups,
+            skip_legacy=args.skip_legacy,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
-        results: list[dict] = []
-        for algo in algos:
-            up_idx = tmp / f"upgraded.{algo}.idx"
-            t0 = time.perf_counter()
-            stats = build_index_with_stats(
-                wordlist_path,
-                up_idx,
-                algo,
-                memory_limit_mb=args.memory_limit,
-                workers=args.workers,
-                tmp_dir=tmp / "runs",
-                fresh=True,
-            )
-            up_build_sec = time.perf_counter() - t0
+    if args.json:
+        print(json.dumps([result.to_dict() for result in results], indent=2))
+        return 0
 
-            lookup_t0 = time.perf_counter()
-            hits = 0
-            for _, pw_bytes, _ in sample_digests:
-                digest = hashlib.new(algo, pw_bytes).digest()
-                found = find_password(up_idx, wordlist_path, digest, algo)
-                if found == pw_bytes.decode("utf-8"):
-                    hits += 1
-            up_lookup_sec = time.perf_counter() - lookup_t0
-
-            legacy_build_sec: float | None = None
-            if not args.skip_legacy and wordlist_path.stat().st_size <= 150 * 1024 * 1024:
-                leg_idx = tmp / f"legacy.{algo}.idx"
-                lt0 = time.perf_counter()
-                _legacy_in_memory_build(wordlist_path, leg_idx, algo)
-                legacy_build_sec = time.perf_counter() - lt0
-
-            results.append(
-                {
-                    "algorithm": algo,
-                    "entries": stats.unique_entries,
-                    "source_size_bytes": stats.source_size,
-                    "index_size_bytes": stats.index_size,
-                    "upgraded_build_sec": round(up_build_sec, 4),
-                    "legacy_build_sec": round(legacy_build_sec, 4) if legacy_build_sec is not None else None,
-                    "lookups_tested": len(sample_digests),
-                    "lookups_matched": hits,
-                    "avg_lookup_ms": round((up_lookup_sec / max(1, len(sample_digests))) * 1000.0, 4),
-                }
-            )
-
-        if args.json:
-            print(json.dumps(results, indent=2))
-            return 0
-
-        for r in results:
-            leg_str = f"{r['legacy_build_sec']:.4f}s" if r["legacy_build_sec"] is not None else "skipped"
-            print(
-                f"[{r['algorithm'].upper()}] entries={r['entries']:,} "
-                f"source={format_bytes(r['source_size_bytes'])} index={format_bytes(r['index_size_bytes'])}\n"
-                f"  Upgraded build: {r['upgraded_build_sec']:.4f}s | Legacy in-memory build: {leg_str}\n"
-                f"  Lookup accuracy: {r['lookups_matched']}/{r['lookups_tested']} | "
-                f"Avg mmap lookup: {r['avg_lookup_ms']:.4f} ms"
-            )
+    for result in results:
+        print(format_result_line(result))
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="H-CRACKER",
-        description="Fast offline hash lookup and multi-wordlist indexing tool.",
+        description=(
+            "Offline hash lookup, batch auditing, and multi-wordlist indexing "
+            "with bounded-memory external merge sort and mmap binary search."
+        ),
     )
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=None,
-        help="Override local H-CRACKER data directory (default: ./data or $HCRACKER_DATA_DIR).",
+        help=(
+            "Override local H-CRACKER data directory "
+            "(precedence: this flag, $HCRACKER_DATA_DIR, saved setting, ./data)."
+        ),
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"H-CRACKER {__version__}"
     )
     sub = parser.add_subparsers(dest="command")
 
+    # tui
+    p_tui = sub.add_parser(
+        "tui", help="Launch the interactive terminal dashboard (default with no arguments)."
+    )
+    p_tui.add_argument(
+        "--data-dir",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Override the data directory for this session.",
+    )
+
+    # legacy interactive
+    p_interactive = sub.add_parser(
+        "interactive", help="Launch the legacy one-hash interactive lookup workflow."
+    )
+    p_interactive.add_argument(
+        "--data-dir",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Override the data directory for this session.",
+    )
+
     # lookup
-    p_lookup = sub.add_parser("lookup", help="Look up an MD5, SHA1, or SHA256 hash.")
-    p_lookup.add_argument("hash", help="Hexadecimal MD5 (32), SHA1 (40), or SHA256 (64) hash.")
+    p_lookup = sub.add_parser("lookup", help="Look up one hash in one or more wordlists.")
+    p_lookup.add_argument("hash", help="Hexadecimal hash (32, 40, 56, 64, 96, or 128 characters).")
     p_lookup.add_argument(
         "-w", "--wordlist", action="append", help="Target wordlist name(s) (repeatable or comma-separated)."
     )
-    p_lookup.add_argument("-a", "--algorithm", choices=ALL_ALGORITHMS, help="Force hash algorithm.")
+    p_lookup.add_argument(
+        "-a",
+        "--algorithm",
+        choices=ALGORITHM_CHOICES,
+        help=(
+            "Force the hash algorithm (md5, sha1, sha224, sha256, sha384, sha512, "
+            "ntlm, sha3-256, sha3-512; aliases such as sha-256 accepted)."
+        ),
+    )
     p_lookup.add_argument("--all", action="store_true", help="Report matches across all selected wordlists.")
     p_lookup.add_argument(
         "--no-build",
@@ -707,7 +649,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--archive-member", help="Expected file name inside a URL archive.")
     p_add.add_argument("--sha256", help="Expected SHA-256 checksum of downloaded archive/file.")
     p_add.add_argument("--index", action="store_true", help="Build index(es) immediately after adding.")
-    p_add.add_argument("-a", "--algorithms", action="append", help="Algorithms to index (md5, sha1, sha256, all).")
+    p_add.add_argument(
+        "-a",
+        "--algorithms",
+        action="append",
+        help=(
+            "Algorithms to index (md5, sha1, sha224, sha256, sha384, sha512, ntlm, "
+            "sha3-256, sha3-512, or all). Default with --index: md5, sha1, sha256."
+        ),
+    )
     p_add.add_argument("--memory-limit", type=int, default=DEFAULT_MEMORY_LIMIT_MB)
     p_add.add_argument("--workers", type=int, default=None)
     p_add.add_argument("--disabled", action="store_true", help="Register wordlist as disabled by default.")
@@ -722,7 +672,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_wp.add_argument("--url", default=None, help="Override Weakpass download URL.")
     p_wp.add_argument("--archive-path", type=Path, default=None, help="Use an already-downloaded breach.txt.7z.")
     p_wp.add_argument("--sha256", default=None, help="Optional expected SHA-256 checksum of breach.txt.7z.")
-    p_wp.add_argument("-a", "--algorithms", action="append", help="Algorithms to index (default: all).")
+    p_wp.add_argument(
+        "-a",
+        "--algorithms",
+        action="append",
+        help="Algorithms to index (default: md5, sha1, sha256; use all for every supported algorithm).",
+    )
     p_wp.add_argument("--skip-index", action="store_true", help="Register without building indexes yet.")
     p_wp.add_argument("--memory-limit", type=int, default=DEFAULT_MEMORY_LIMIT_MB)
     p_wp.add_argument("--workers", type=int, default=None)
@@ -741,7 +696,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_build = sub.add_parser("build-index", help="Build missing/stale indexes for wordlists.")
     p_build.add_argument("names", nargs="*", help="Wordlist name(s) to index (omit or use --all for all).")
     p_build.add_argument("--all", action="store_true", help="Build indexes for all registered wordlists.")
-    p_build.add_argument("-a", "--algorithms", action="append", help="Algorithms (md5, sha1, sha256, all).")
+    p_build.add_argument(
+        "-a",
+        "--algorithms",
+        action="append",
+        help="Algorithms (md5, sha1, sha256, sha512, ntlm, sha3-256, sha3-512, all).",
+    )
     p_build.add_argument("--memory-limit", type=int, default=DEFAULT_MEMORY_LIMIT_MB)
     p_build.add_argument("--workers", type=int, default=None)
     p_build.add_argument("--fresh", action="store_true", help="Discard any resumable build checkpoint.")
@@ -751,7 +711,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rebuild = sub.add_parser("rebuild-index", help="Force-rebuild indexes for specified wordlists.")
     p_rebuild.add_argument("names", nargs="*", help="Wordlist name(s) to rebuild.")
     p_rebuild.add_argument("--all", action="store_true", help="Rebuild all registered wordlists.")
-    p_rebuild.add_argument("-a", "--algorithms", action="append", help="Algorithms (md5, sha1, sha256, all).")
+    p_rebuild.add_argument(
+        "-a",
+        "--algorithms",
+        action="append",
+        help="Algorithms (md5, sha1, sha256, sha512, ntlm, sha3-256, sha3-512, all).",
+    )
     p_rebuild.add_argument("--memory-limit", type=int, default=DEFAULT_MEMORY_LIMIT_MB)
     p_rebuild.add_argument("--workers", type=int, default=None)
     p_rebuild.add_argument("--json", action="store_true")
@@ -792,21 +757,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args_list = sys.argv[1:] if argv is None else argv
+
+    def _launch_tui(data_dir: Path | None = None) -> None:
+        from tui import run_tui
+
+        run_tui(data_dir=data_dir)
+
     if not args_list:
-        _interactive_lookup()
+        _launch_tui()
         return
 
     parser = build_parser()
     args = parser.parse_args(args_list)
 
-    if not args.command:
-        _interactive_lookup()
+    if not args.command or args.command == "tui":
+        _launch_tui(getattr(args, "data_dir", None))
+        return
+
+    if args.command == "interactive":
+        _interactive_lookup(getattr(args, "data_dir", None))
         return
 
     if args.command == "benchmark":
         raise SystemExit(_cmd_benchmark(args))
 
-    manager = WordlistManager(data_dir=args.data_dir)
+    manager = WordlistManager(data_dir=resolve_data_dir(args.data_dir))
     handlers = {
         "lookup": _cmd_lookup,
         "list-wordlists": _cmd_list_wordlists,

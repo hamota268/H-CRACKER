@@ -16,10 +16,13 @@ from downloader import (
     download_file,
     extract_archive_safely,
 )
+from hash_algorithms import ALL_ALGORITHMS as ALL_ALGORITHMS
+from hash_algorithms import LEGACY_ALGORITHMS
 from hash_index import (
     DEFAULT_MEMORY_LIMIT_MB,
     DIGEST_SIZES,
     BuildStats,
+    IndexProgressCallback,
     IndexStatus,
     build_index_with_stats,
     find_password,
@@ -39,7 +42,7 @@ from hcracker_paths import (
     sanitize_slug,
 )
 
-ALL_ALGORITHMS = ("md5", "sha1", "sha256")
+DEFAULT_INDEX_ALGORITHMS = LEGACY_ALGORITHMS
 
 PRESET_WORDLISTS: dict[str, dict[str, str]] = {
     "common-10k": {
@@ -273,6 +276,10 @@ class WordlistManager:
     def list_wordlists(self) -> list[WordlistRecord]:
         return [self._records[k] for k in sorted(self._records)]
 
+    def reload(self) -> None:
+        """Reload the registry from disk (read-only refresh for the TUI)."""
+        self._load_registry()
+
     def get_wordlist(self, name: str) -> WordlistRecord:
         resolved = self._resolve_name(name)
         if resolved is None:
@@ -322,6 +329,7 @@ class WordlistManager:
         force: bool = False,
         compute_sha256: bool = True,
         quiet: bool = False,
+        progress_callback: IndexProgressCallback | None = None,
     ) -> WordlistRecord:
         """Register a local wordlist file and optionally build hash indexes."""
         path = Path(wordlist_path).expanduser().resolve()
@@ -381,6 +389,7 @@ class WordlistManager:
                 memory_limit_mb=memory_limit_mb,
                 workers=workers,
                 quiet=quiet,
+                progress_callback=progress_callback,
             )
 
         return self._records[slug]
@@ -600,6 +609,7 @@ class WordlistManager:
         memory_limit_mb: int = DEFAULT_MEMORY_LIMIT_MB,
         workers: int | None = None,
         quiet: bool = False,
+        progress_callback: IndexProgressCallback | None = None,
     ) -> BuildStats | None:
         """Build or reuse an individual wordlist's index for one algorithm."""
         if algorithm not in DIGEST_SIZES:
@@ -653,6 +663,8 @@ class WordlistManager:
             print(f"[{record.name}] {action} {algorithm.upper()} index from {wordlist_path.name} ...")
 
         def _progress(phase: str, done: int, total: int | None) -> None:
+            if progress_callback is not None:
+                progress_callback(phase, done, total)
             if quiet:
                 return
             if phase == "hashing" and total:
@@ -674,7 +686,9 @@ class WordlistManager:
                 workers=workers,
                 tmp_dir=self.tmp_dir,
                 fresh=force,
-                progress_callback=_progress if not quiet else None,
+                progress_callback=(
+                    _progress if (not quiet or progress_callback is not None) else None
+                ),
             )
         except BaseException:
             record.processing_status = "error"

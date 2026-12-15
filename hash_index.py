@@ -16,32 +16,39 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
 
+from hash_algorithms import (
+    ALGO_IDS,
+    DIGEST_SIZES,
+    HASH_ALGORITHMS,
+    HASH_CONSTRUCTORS,
+    PasswordEncodingError,
+    RECORD_SIZES,
+    digest_password_bytes,
+)
 from hcracker_paths import format_bytes, sanitize_slug
 
-# Digest bytes, then an 8-byte wordlist offset and a 4-byte password length.
-DIGEST_SIZES = {
-    "md5": 16,
-    "sha1": 20,
-    "sha256": 32,
-}
-
-HASH_ALGORITHMS = {
-    32: "md5",
-    40: "sha1",
-    64: "sha256",
-}
-
-HASH_CONSTRUCTORS = {
-    "md5": hashlib.md5,
-    "sha1": hashlib.sha1,
-    "sha256": hashlib.sha256,
-}
-
-ALGO_IDS = {
-    "md5": 1,
-    "sha1": 2,
-    "sha256": 3,
-}
+# Backwards-compatible re-exports.  Digest sizes, algorithm IDs, and record
+# layouts now come from the centralized registry in hash_algorithms.py.
+# HCIDX002 remains unchanged: new algorithms use previously unused 1-byte
+# algorithm IDs (4-9) and record sizes (40-76 bytes), both of which fit the
+# existing header fields.  MD5/SHA-1/SHA-256 IDs and record sizes are unchanged,
+# so existing indexes remain fully readable.
+__all__ = [
+    "ALGO_IDS",
+    "DIGEST_SIZES",
+    "HASH_ALGORITHMS",
+    "HASH_CONSTRUCTORS",
+    "RECORD_SIZES",
+    "IndexCorruptionError",
+    "BuildStats",
+    "IndexStatus",
+    "build_index",
+    "build_index_with_stats",
+    "ensure_index",
+    "find_password",
+    "index_path_for",
+    "inspect_index",
+]
 
 INDEX_MAGIC = b"HCIDX002"
 INDEX_VERSION = 2
@@ -601,7 +608,6 @@ def _process_range_worker(
     """Worker entrypoint: hash, sort, and flush bounded chunks for [start, end)."""
     wordlist = Path(wordlist_str)
     build_dir = Path(build_dir_str)
-    hash_ctor = HASH_CONSTRUCTORS[algorithm]
     digest_size = DIGEST_SIZES[algorithm]
     pack_record = _record_struct(algorithm).pack
 
@@ -613,9 +619,20 @@ def _process_range_worker(
     run_files: list[str] = []
     chunk_idx = 0
     total_entries = 0
+    malformed_samples: list[MalformedRecordSample] = scan_stats["malformed_samples"]
 
     for pw_bytes, offset, length in gen:
-        digest = hash_ctor(pw_bytes).digest()
+        try:
+            digest = digest_password_bytes(algorithm, pw_bytes)
+        except PasswordEncodingError as exc:
+            # NTLM requires strict UTF-8. Never substitute characters or hash
+            # the wrong encoding; count and sample the skipped line instead.
+            scan_stats["malformed_lines"] += 1
+            if len(malformed_samples) < 5:
+                malformed_samples.append(
+                    MalformedRecordSample(offset, length, str(exc))
+                )
+            continue
         chunk.append(pack_record(digest, offset, length))
         total_entries += 1
 

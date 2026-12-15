@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 LEGACY_WORDLIST_DIR = ROOT / "wordlists"
 LEGACY_COMBINED_PATH = ROOT / "passwords.txt"
+DEFAULT_DATA_DIR = ROOT / "data"
 
 ENV_DATA_DIR = "HCRACKER_DATA_DIR"
 
@@ -19,7 +20,7 @@ def get_data_dir(data_dir: Path | str | None = None) -> Path:
     env_val = os.environ.get(ENV_DATA_DIR, "").strip()
     if env_val:
         return Path(env_val).expanduser().resolve()
-    return ROOT / "data"
+    return DEFAULT_DATA_DIR
 
 
 def get_archives_dir(data_dir: Path | str | None = None) -> Path:
